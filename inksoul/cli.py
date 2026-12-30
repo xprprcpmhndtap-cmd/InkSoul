@@ -1,40 +1,55 @@
 #!/usr/bin/env python3
 """
-InkSoul (墨魂) 命令行工具。
+InkSoul (墨魂) 命令行工具 (v0.2)。
+定位：开源离线的个人学习与非商业视觉创作引擎（上游 CASIA 权重严禁商业用途）。
 
 常用命令：
-  inksoul doctor                         检查 GPU/CPU、模型权重与依赖环境
+  inksoul doctor                         检查 GPU/CPU、已装模型规格、缓存与依赖环境
   inksoul styles                         列出 10 大精选高颜值字迹、4 种笔型、4 种纸型
   inksoul gallery -o gallery.jpg         生成 10 大精选字迹高清对比图
   inksoul write --text "..." -o out/     一键生成手写纸面 / 书桌实拍 / 扫描件 / MP4 / GIF
   inksoul paste-photo --photo p.jpg ...  自动识别实拍空本横线并把真实手写字贴上去
+  inksoul verify out/inksoul_desk.jpg    检验图片的 AI 溯源元数据与隐式频域盲水印
+  inksoul cache --info / --clear         查看或清空本地多变体笔画轨迹缓存池
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 import torch
 
 from . import __version__
-from .engine import NeuralStrokeEngine, find_pengpt_root
+from .cache import StrokeVariantCache, default_cache_path
+from .engine import NeuralStrokeEngine, find_pengpt_root, list_installed_models, resolve_model_size
 from .presets import PAPER_PRESETS, PEN_PRESETS, WRITER_PRESETS, resolve_writer_preset
+from .provenance import verify_provenance
 from .renderer import render_document, render_onto_photo, render_style_gallery
 
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
-    print(f"InkSoul (墨魂) v{__version__}")
+    print(f"InkSoul (墨魂) v{__version__}  [Personal & Research Non-Commercial Use Only]")
     print(f"Python      : {sys.version.split()[0]}")
     print(f"PyTorch     : {torch.__version__}")
     cuda_ok = torch.cuda.is_available()
-    print(f"CUDA GPU    : {'YES - ' + torch.cuda.get_device_name(0) if cuda_ok else 'NO (CPU fallback)'}")
+    dev = "cuda" if cuda_ok else "cpu"
+    print(f"CUDA GPU    : {'YES - ' + torch.cuda.get_device_name(0) if cuda_ok else 'NO (CPU fast mode)'}")
     try:
         root = find_pengpt_root()
+        installed = list_installed_models(root)
+        auto_sz = resolve_model_size(root, dev, "auto")
+        en_ok = (root / "weights" / "hand.npz").exists()
         print(f"Model Dir   : OK -> {root}")
+        print(f"ZH Weights  : {', '.join(installed)} (auto default on {dev}: {auto_sz})")
+        print(f"EN Weights  : {'OK (hand.npz)' if en_ok else 'Not installed (ASCII fallback)'}")
     except FileNotFoundError as exc:
         print(f"Model Dir   : MISSING\n{exc}")
         return 1
+    db = default_cache_path()
+    sz_kb = (db.stat().st_size / 1024.0) if db.exists() else 0.0
+    print(f"StrokeCache : {db} ({sz_kb:.1f} KB)")
     try:
         import imageio_ffmpeg
         print(f"MP4 Export  : OK -> {imageio_ffmpeg.get_ffmpeg_exe()}")
@@ -58,10 +73,10 @@ def cmd_styles(_args: argparse.Namespace) -> int:
 
 
 def cmd_gallery(args: argparse.Namespace) -> int:
-    engine = NeuralStrokeEngine(device=args.device)
+    engine = NeuralStrokeEngine(device=args.device, model_size=args.model_size, use_cache=not args.no_cache)
     out = Path(args.out)
     render_style_gallery(engine, out, sample_text=args.text)
-    print(f"Saved 10-style gallery -> {out.resolve()}")
+    print(f"Saved 10-style gallery ({engine.model_size} on {engine.device}) -> {out.resolve()}")
     return 0
 
 
@@ -76,7 +91,7 @@ def cmd_write(args: argparse.Namespace) -> int:
         raise SystemExit("输入文本为空，请通过 --text、--file 或 stdin 提供内容。")
 
     preset = resolve_writer_preset(args.style)
-    engine = NeuralStrokeEngine(device=args.device)
+    engine = NeuralStrokeEngine(device=args.device, model_size=args.model_size, use_cache=not args.no_cache)
     res = render_document(
         engine=engine,
         text=text,
@@ -96,7 +111,11 @@ def cmd_write(args: argparse.Namespace) -> int:
         en_writer=args.en_writer or None,
         poem_indent=args.poem,
     )
-    print(f"Generated {res.hanzi_count} neural hanzi in {res.gen_seconds:.2f}s on {engine.device} (style={preset.key} {preset.title})")
+    cache_str = "cache=OFF" if args.no_cache else "cache=ON"
+    print(
+        f"Generated {res.hanzi_count} hanzi in {res.gen_seconds:.2f}s "
+        f"[{engine.model_size} on {engine.device}, {cache_str}, style={preset.key} {preset.title}]"
+    )
     for p in res.pages_flat:
         print(f"  [paper] {p.resolve()}")
     for p in res.pages_desk:
@@ -113,7 +132,7 @@ def cmd_paste_photo(args: argparse.Namespace) -> int:
     if not text.strip():
         raise SystemExit("输入文本为空。")
     preset = resolve_writer_preset(args.style)
-    engine = NeuralStrokeEngine(device=args.device)
+    engine = NeuralStrokeEngine(device=args.device, model_size=args.model_size, use_cache=not args.no_cache)
     out_p, info = render_onto_photo(
         engine=engine,
         photo_path=Path(args.photo),
@@ -128,11 +147,53 @@ def cmd_paste_photo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    res = verify_provenance(Path(args.image))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    if res["is_inksoul_ai"]:
+        print(
+            f"=> 检出 InkSoul AI 生成溯源标识！(元数据={res['metadata_detected']}, "
+            f"隐式盲水印 Z={res['blind_watermark_zscore']} >= {res['threshold']})"
+        )
+    else:
+        print("=> 未检出 InkSoul AI 溯源标识。")
+    return 0
+
+
+def cmd_cache(args: argparse.Namespace) -> int:
+    cache = StrokeVariantCache()
+    if args.clear:
+        cache.clear()
+        print(f"已清空本地多变体轨迹缓存池: {cache.db_path}")
+        return 0
+    with cache._connect() as conn:
+        n_rows = conn.execute("SELECT COUNT(*) FROM variants").fetchone()[0]
+        n_chars = conn.execute("SELECT COUNT(DISTINCT ch) FROM variants").fetchone()[0]
+    sz_kb = (cache.db_path.stat().st_size / 1024.0) if cache.db_path.exists() else 0.0
+    print(f"Cache Path   : {cache.db_path} ({sz_kb:.1f} KB)")
+    print(f"Cached Items : {n_rows} variants across {n_chars} unique characters")
+    return 0
+
+
+def _add_engine_flags(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--device", default=None, choices=["cuda", "cpu"], help="运行设备（默认自动检测 CUDA/CPU）")
+    sp.add_argument(
+        "--model-size",
+        default="auto",
+        choices=["auto", "0.83M", "1.9M", "5.2M"],
+        help="中文模型大小（默认 auto：CPU 用 1.9M 极速模型，GPU 用 5.2M）",
+    )
+    sp.add_argument("--no-cache", action="store_true", help="禁用本地多变体轨迹缓存池（每次强制全量现场推理）")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="inksoul", description="InkSoul (墨魂) · 100% 开源离线神经网络手写生成引擎")
+    p = argparse.ArgumentParser(
+        prog="inksoul",
+        description="InkSoul (墨魂) · 开源离线的个人学习与非商业神经网络手写引擎",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_doc = sub.add_parser("doctor", help="环境与 GPU/模型自检")
+    p_doc = sub.add_parser("doctor", help="环境、模型规格与缓存自检")
     p_doc.set_defaults(func=cmd_doctor)
 
     p_st = sub.add_parser("styles", help="列出内置 10 大高颜值字迹、4 笔型与 4 纸型")
@@ -141,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gal = sub.add_parser("gallery", help="生成 10 大精选高颜值字迹对比图")
     p_gal.add_argument("-o", "--out", default="examples/inksoul_10_styles_gallery.jpg")
     p_gal.add_argument("--text", default="春风拂面，传承弘扬“两路”精神，在平凡中坚守担当。2026 AI笔记！")
-    p_gal.add_argument("--device", default=None, choices=["cuda", "cpu"])
+    _add_engine_flags(p_gal)
     p_gal.set_defaults(func=cmd_gallery)
 
     p_wr = sub.add_parser("write", help="将文本渲染为高拟真手写笔记、书桌实拍、扫描件或逐笔动画")
@@ -162,7 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_wr.add_argument("--seed", type=int, default=2026, help="随机种子")
     p_wr.add_argument("--en-writer", default="", help="可选：指定英文神经网络写手 ID（如 8auhv、oi5r0、tbgxs）")
     p_wr.add_argument("--poem", action="store_true", help="启用古典诗歌排版缩进（适合每句一行的中英文诗词）")
-    p_wr.add_argument("--device", default=None, choices=["cuda", "cpu"])
+    _add_engine_flags(p_wr)
     p_wr.set_defaults(func=cmd_write)
 
     p_ps = sub.add_parser("paste-photo", help="自动识别实拍空白横线本照片并精准贴字")
@@ -174,8 +235,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_ps.add_argument("--start-line", type=int, default=1, help="从第几条横线开始写（1-based）")
     p_ps.add_argument("-o", "--out", default="outputs/pasted_notebook.jpg")
     p_ps.add_argument("--seed", type=int, default=2026)
-    p_ps.add_argument("--device", default=None, choices=["cuda", "cpu"])
+    _add_engine_flags(p_ps)
     p_ps.set_defaults(func=cmd_paste_photo)
+
+    p_vf = sub.add_parser("verify", help="检验图片的 InkSoul AI 生成元数据与不可见频域盲水印")
+    p_vf.add_argument("image", help="待检验的图片路径")
+    p_vf.set_defaults(func=cmd_verify)
+
+    p_ca = sub.add_parser("cache", help="查看或清空本地多变体轨迹缓存池")
+    p_ca.add_argument("--clear", action="store_true", help="清空缓存")
+    p_ca.set_defaults(func=cmd_cache)
 
     return p
 

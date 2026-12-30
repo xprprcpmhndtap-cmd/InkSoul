@@ -26,6 +26,7 @@ from .nib import draw_physical_stroke
 from .paper import fuse_ink_and_paper, gaussian_2d, make_paper_canvas
 from .photo import compose_desk_photo, detect_notebook_lines, make_scan_effect, paste_ink_onto_photo
 from .presets import PAPER_PRESETS, PEN_PRESETS, WRITER_PRESETS, PaperStyle, PenStyle, WriterPreset
+from .provenance import save_image_with_provenance
 
 
 @dataclass
@@ -193,8 +194,7 @@ def render_style_gallery(
         arr = arr * (1.0 - eff[..., None] * 0.92) + ink_col * (eff[..., None] * 0.92)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB").save(out_path, quality=94)
-    return out_path
+    return save_image_with_provenance(arr, out_path, quality=94)
 
 
 def render_document(
@@ -424,7 +424,7 @@ def render_document(
 
         if mode in ("paper", "all"):
             fp = out_dir / f"{tag}_paper.jpg"
-            Image.fromarray(final_rgb.astype(np.uint8), "RGB").save(fp, quality=93)
+            save_image_with_provenance(final_rgb, fp, quality=93)
             pages_flat.append(fp)
 
         if mode in ("desk", "all"):

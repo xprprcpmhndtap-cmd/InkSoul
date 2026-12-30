@@ -15,6 +15,7 @@ from PIL import Image, ImageEnhance, ImageFilter
 
 from .paper import gaussian_2d
 from .presets import PenStyle
+from .provenance import save_image_with_provenance
 
 
 def _homography(src: list[tuple[float, float]], dst: list[tuple[float, float]]) -> np.ndarray:
@@ -121,9 +122,7 @@ def compose_desk_photo(
 
     # 手机摄像头微颗粒感（极细腻 ISO 噪声）
     comp += rng.normal(0.0, 1.6, comp.shape).astype(np.float32)
-    out = Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8), "RGB")
-    out.save(out_path, quality=93)
-    return out_path
+    return save_image_with_provenance(comp, out_path, quality=93)
 
 
 def make_scan_effect(page_rgb: np.ndarray, out_path: Path, seed: int = 2026) -> Path:
@@ -139,8 +138,7 @@ def make_scan_effect(page_rgb: np.ndarray, out_path: Path, seed: int = 2026) -> 
     scan_im = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "L")
     angle = float(rng.uniform(-0.55, 0.55))
     scan_im = scan_im.rotate(angle, resample=Image.BICUBIC, fillcolor=248)
-    scan_im.convert("RGB").save(out_path, quality=92)
-    return out_path
+    return save_image_with_provenance(scan_im.convert("RGB"), out_path, quality=92)
 
 
 def detect_notebook_lines(photo_path: Path) -> dict:
@@ -225,6 +223,5 @@ def paste_ink_onto_photo(
 
     mult = base * (ink_layer / 255.0 + (1.0 - ink_eff[..., None]) * (1.0 - ink_layer / 255.0))
     blended = base * (1.0 - ink_eff[..., None] * 0.86) + ink_layer * (ink_eff[..., None] * 0.86)
-    out = np.clip(0.62 * mult + 0.38 * blended, 0, 255).astype(np.uint8)
-    Image.fromarray(out, "RGB").save(out_path, quality=94)
-    return out_path
+    out = np.clip(0.62 * mult + 0.38 * blended, 0, 255)
+    return save_image_with_provenance(out, out_path, quality=94)

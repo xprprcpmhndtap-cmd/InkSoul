@@ -1,6 +1,6 @@
-# InkSoul (墨魂) · 开源离线神经网络手写生成引擎
+# InkSoul (墨魂) · 开源离线神经网络手写创作引擎
 
-> **告别塑料感电脑字体与闭源 API** —— 用 5.2M 神经网络在线笔画轨迹 + 物理笔锋 + 真实道林纸墨实拍 + 逐笔书写动画，100% 本地离线写出真假难辨的高颜值中文手写笔记、手账卡片与视频素材。
+> **个人学习与非商业创作工具（Personal & Research Non-Commercial Use Only）** —— 用中英双核轻量神经网络在线笔画轨迹 + 物理笔锋 + 真实道林纸墨实拍 + 逐笔书写动画，100% 本地离线制作读书摘抄卡、手账美学与短视频手写素材。
 
 ![InkSoul 10 大精选高颜值真人字迹总览](examples/inksoul_10_styles_gallery.jpg)
 
@@ -13,7 +13,8 @@
 | **物理笔锋** | 固定等宽轮廓，缺少顿挫提锋 | **Catmull-Rom 细分 + 曲率笔压模型**（0.38mm 中性笔 / 0.50mm 签字笔 / F 尖蓝黑钢笔 / 2B 铅笔） |
 | **纸张与实拍** | 纯白背景 + 塑料感直线 | **4 种真实物理纸张**（道林横线/手账方格/素白信纸/复古信笺）+ 纸浆折痕 + 淡背面透墨 + **原木书桌本子卷曲实拍** + **扫描复印件** + **实拍空本子自动识线贴字** |
 | **视频特效** | 不支持 | **原生记录全部真实笔顺坐标，一键导出 1080p MP4 / 流畅 GIF 逐笔书写动画** |
-| **隐私与成本** | 依赖闭源云端 API / 收费 | **100% 本地离线运行，支持 NVIDIA CUDA GPU 批量加速（RTX 5060 整页 300 字仅需 ~16 秒），无 GPU 自动回退 CPU** |
+| **隐私与性能** | 依赖闭源云端 API / CPU 极慢 | **100% 本地离线；CPU 默认 `1.9M` 极速模型 + 去 PAD 预计算解码 + 多变体缓存池，纯 CPU 整页 300 字冷启动仅需十余秒、热启动数秒（GPU 自动启用 `5.2M`）** |
+| **可信溯源防伪** | 无标识易被滥用 | **主动嵌入 Exif/XMP (`trainedAlgorithmicMedia`) 声明与不可见 2D 频域盲水印，内置 `inksoul verify` 一键验真** |
 
 ---
 
@@ -67,9 +68,11 @@ pip install -e .
 
 > **NVIDIA 显卡加速（强烈推荐）**：若配备 RTX 显卡（如 RTX 40/50 系列），请按 PyTorch 官网安装对应 CUDA 版本（例如 RTX 50 系列安装 `--index-url https://download.pytorch.org/whl/cu128`），整页生成速度可提升 25–30 倍。
 
-### 2. 一键准备底层轨迹模型（仅 ~20 MB）
+### 2. 一键准备底层轨迹模型（三源自动切换 + HTTP Range 断点续传）
 
 ```bash
+# 默认下载 1.9M (7.6MB, CPU 极速默认) + 5.2M (20MB, GPU 默认) + 英文 hand.npz (5.5MB)
+# 内置 GitHub Releases / Hugging Face / hf-mirror.com 自动故障转移与断点续传
 python scripts/setup_model.py
 inksoul doctor
 ```
@@ -102,6 +105,9 @@ inksoul write --file poem.txt --style S3 --en-writer 8auhv --paper vintage --poe
 
 # 实拍空白横线本自动识线贴字
 inksoul paste-photo --photo my_empty_notebook.jpg --text "把这段话写到我自己的本子上！" --style S2 -o outputs/pasted.jpg
+
+# 检验任意图片的 InkSoul AI 生成元数据与抗压缩隐式频域盲水印
+inksoul verify outputs/inksoul_desk.jpg
 ```
 
 ---
@@ -117,6 +123,8 @@ inksoul paste-photo --photo my_empty_notebook.jpg --text "把这段话写到我�
 
 ## 开源许可与合规声明
 
-- **本项目原创代码**：采用 **MIT License** 开源（物理笔锋渲染、中英数全字符轨迹生成、纸墨物理模拟、实拍合成、空本识线贴字、MP4/GIF 逐笔动画与 CLI/Skill）。
-- **上游神经网络模型致谢与许可**：汉字在线笔画轨迹推理基于开源项目 [PenGPT-Chinese](https://github.com/tomsilver/PenGPT-Chinese)（源码为 Apache 2.0）。其官方预训练权重 `pengpt-chinese-5.2M.pt` 训练自中科院 CASIA-OLHWDB 数据集，按上游仓库说明**仅限学术研究与个人非商业体验用途**，本仓库不直接分发权重文件，用户运行 `scripts/setup_model.py` 自行按上游许可获取。
-- **合理使用声明**：InkSoul 旨在服务读书笔记视觉卡片、手账美学、设计演示与短视频手写特效创作，**严禁用于伪造签名、合同、借条、病假条或任何违法及学术不端行为**。
+- **本项目原创代码**：采用 **MIT License** 开源（极速解码器、多变体缓存池、物理笔锋渲染、纸墨物理模拟、实拍合成、空本识线贴字、MP4/GIF 逐笔动画、频域盲水印溯源与 CLI/Skill）。
+- **上游神经网络模型致谢与严格非商用许可**：
+  - 中文汉字在线笔画轨迹模型基于 [AllenReder/PenGPT-Chinese](https://github.com/AllenReder/PenGPT-Chinese)（Apache-2.0 代码；Hugging Face 镜像：[AllenReder/PenGPT-Chinese](https://huggingface.co/AllenReder/PenGPT-Chinese)），英文连笔模型基于 [greydanus/pengpt](https://github.com/greydanus/pengpt)（Apache-2.0）。
+  - **非商用红线**：`PenGPT-Chinese` 预训练权重（`0.83M` / `1.9M` / `5.2M`）训练自中科院 CASIA-OLHWDB 数据集，按上游与数据集许可**严格仅限学术研究与个人非商业学习/创作使用（No Commercial Use）**。本仓库不打包分发任何权重二进制，不可用于任何商业产品、付费代写服务或商业宣传。
+- **可信 AI 溯源与禁止滥用声明**：InkSoul 生成的所有图像默认嵌入 IPTC/C2PA 兼容的 `trainedAlgorithmicMedia` 元数据与不可见频域盲水印（可通过 `inksoul verify` 核验），**严禁移除防伪溯源标识，严禁用于伪造签名、合同、借条、病假条、代写作业或任何违法及学术不端行为**。
