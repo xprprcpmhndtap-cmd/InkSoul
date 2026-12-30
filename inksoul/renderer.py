@@ -13,6 +13,15 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .animate import render_writing_animation
+from .clone import ensure_profile_vec_for_engine, load_cloned_profile
+from .dynamics import (
+    DynamicsConfig,
+    InkFlowSimulator,
+    apply_character_biometrics,
+    compute_line_state,
+    effective_sampling_temperature,
+    inject_line_mistakes,
+)
 from .engine import NeuralStrokeEngine, get_repo_root
 from .glyphs import (
     CLOSE_PUNCT,
@@ -215,14 +224,31 @@ def render_document(
     prefix: str = "page",
     en_writer: str | None = None,
     poem_indent: bool = False,
+    dynamics: DynamicsConfig | None = None,
 ) -> RenderResult:
     """
     将任意长文本自动分段、自动多页分页渲染为高拟真手写纸面、书桌实拍、扫描件与逐笔书写动画。
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+    dyn = dynamics or DynamicsConfig()
     pen: PenStyle = PEN_PRESETS[pen_override or preset.pen]
     paper_style: PaperStyle = PAPER_PRESETS[paper_key]
     bg_path = desk_bg or (get_repo_root() / "assets" / "backgrounds" / "study_desk_daylight.jpg")
+
+    cloned_prof = load_cloned_profile(Path(preset.cloned_path)) if preset.cloned_path else None
+    source_vec = ensure_profile_vec_for_engine(cloned_prof, engine) if cloned_prof is not None else None
+    eff_dyn = DynamicsConfig(
+        neatness=dyn.neatness,
+        slant_deg=dyn.slant_deg + (cloned_prof.slant_deg if cloned_prof else 0.0),
+        aspect_scale=dyn.aspect_scale * (cloned_prof.aspect_scale if cloned_prof else 1.0),
+        spacing_scale=dyn.spacing_scale,
+        thickness_scale=dyn.thickness_scale * (cloned_prof.thickness_scale if cloned_prof else 1.0),
+        size_jitter=max(dyn.size_jitter, cloned_prof.size_jitter) if cloned_prof else dyn.size_jitter,
+        fatigue=dyn.fatigue,
+        human_flaws=dyn.human_flaws,
+    )
+    eff_temp = effective_sampling_temperature(preset.temperature, eff_dyn)
+    cache_tag = f"clone_{cloned_prof.name}" if cloned_prof else preset.writer
 
     rng = np.random.default_rng(seed)
     mm = dpi / 25.4
@@ -264,9 +290,11 @@ def render_document(
     all_strokes = engine.generate_hanzi_strokes(
         all_hanzi,
         writer=preset.writer,
-        temperature=preset.temperature,
+        temperature=eff_temp,
         top_k=preset.top_k,
         seed=seed,
+        source_vec=source_vec,
+        writer_cache_tag=cache_tag,
     )
     # 按行独立生成英文词组，避免上一行尾标点干扰下一行首字母大写
     title_en_words = [val for kind, val in title_units if kind == "en_word"]
@@ -288,10 +316,10 @@ def render_document(
 
     body_px = 5.25 * mm * preset.size_scale
     title_px = 6.05 * mm * preset.size_scale
-    pen_r_body = pen.radius_mm * mm
-    pen_r_title = pen.radius_mm * 1.15 * mm
+    pen_r_body = pen.radius_mm * mm * eff_dyn.thickness_scale
+    pen_r_title = pen.radius_mm * 1.15 * mm * eff_dyn.thickness_scale
 
-    def build_tokens(units: list[tuple[str, str]], px: float):
+    def build_tokens(units: list[tuple[str, str]], px: float, inject_flaws: bool = False):
         toks = []
         for kind, val in units:
             if kind == "hanzi":
@@ -310,10 +338,12 @@ def render_document(
             else:
                 nst, gw = make_non_hanzi_strokes(val, px, rng)
                 toks.append((val, nst, gw))
+        if inject_flaws and eff_dyn.human_flaws > 0.01:
+            toks = inject_line_mistakes(toks, px, eff_dyn.human_flaws, rng)
         return toks
 
-    title_toks = build_tokens(title_units, title_px) if title_units else []
-    para_toks_list = [build_tokens(pu, body_px) for pu in para_units_list]
+    title_toks = build_tokens(title_units, title_px, inject_flaws=False) if title_units else []
+    para_toks_list = [build_tokens(pu, body_px, inject_flaws=True) for pu in para_units_list]
 
     # 2) 按行排版并自动分页
     paper_ref, line_ys_ref, left_x, right_x = make_paper_canvas(W, H, dpi, paper_style, rng, aging=aging)
@@ -352,11 +382,13 @@ def render_document(
 
             buf = []
             acc = 0.0
+            gap_eff = preset.char_gap * eff_dyn.spacing_scale
             while idx < len(toks):
                 ch, nst, gw = toks[idx]
-                step = gw + body_px * (0.09 if ch.isascii() else preset.char_gap)
+                est_w = gw * eff_dyn.aspect_scale if (ch == "\u0000" or is_hanzi(ch)) else gw
+                step = est_w + body_px * (0.09 * eff_dyn.spacing_scale if (ch != "\u0000" and ch.isascii()) else gap_eff)
                 if buf and acc + step > max_w:
-                    if ch in CLOSE_PUNCT and acc + gw < max_w + body_px * 0.65:
+                    if ch in CLOSE_PUNCT and acc + est_w < max_w + body_px * 0.65:
                         buf.append(toks[idx])
                         idx += 1
                     break
@@ -383,41 +415,73 @@ def render_document(
 
         ink_alpha = np.zeros((H, W), dtype=np.float32)
         recorded_strokes: list[tuple[np.ndarray, float]] = []
+        ink_sim = InkFlowSimulator(eff_dyn.human_flaws, p_rng)
 
         for line_idx, start_x, tokens, px, pen_r in page_lines:
+            is_title_line = bool(title_toks and line_idx == 0 and pi == 1)
+            page_prog = line_idx / float(max(1, lines_per_page - 1))
+            lstate = compute_line_state(eff_dyn, page_prog, is_title=is_title_line)
+            ink_sim.notify_pause()
+
             y_line = line_ys[line_idx]
             n = max(1, len(tokens))
             phase = float(p_rng.uniform(0, 2 * math.pi))
-            slope = float(p_rng.normal(0.0, 0.22 * mm))
+            slope = float(p_rng.normal(0.0, 0.22 * mm * lstate.wave_amp_mult))
             cx = start_x
             for i, (ch, nst, gw) in enumerate(tokens):
                 t = i / max(1, n - 1)
-                wave = math.sin(phase + t * math.pi * 1.35) * 0.24 * mm + (t - 0.5) * slope
-                y_char = y_line - px - 0.42 * mm + wave + float(p_rng.normal(0.0, 0.11 * mm))
+                wave = math.sin(phase + t * math.pi * 1.35) * 0.24 * mm * lstate.wave_amp_mult + (t - 0.5) * slope
+                px_eff = px * lstate.size_mult
+                y_char = y_line - px_eff - 0.42 * mm + wave + float(p_rng.normal(0.0, 0.11 * mm * lstate.jitter_mult))
+
+                if nst and (ch == "\u0000" or is_hanzi(ch)):
+                    nst_cur, gw_cur = apply_character_biometrics(
+                        nst,
+                        gw,
+                        px,
+                        aspect_scale=lstate.aspect_scale * lstate.size_mult,
+                        slant_deg=lstate.slant_deg,
+                        size_jitter=eff_dyn.size_jitter * lstate.jitter_mult,
+                        rng=p_rng,
+                    )
+                else:
+                    nst_cur, gw_cur = nst, gw
 
                 if ch in CLOSE_PUNCT:
                     cx -= px * 0.06
                 elif ch in OPEN_PUNCT:
                     cx += px * 0.04
 
-                char_strength = float(p_rng.uniform(0.92, 1.0))
-                for st in nst:
+                char_strength, scratch_drop, has_blob = ink_sim.next_char_ink_profile()
+                if ch in "。！？.!?;；":
+                    ink_sim.notify_pause()
+
+                for s_idx, st in enumerate(nst_cur):
                     st_abs = st.copy()
                     st_abs[:, 0] += cx
                     st_abs[:, 1] += y_char
-                    draw_physical_stroke(ink_alpha, st_abs, base_radius=pen_r, rng=p_rng, pen=pen, ink_strength=char_strength)
+                    draw_physical_stroke(
+                        ink_alpha,
+                        st_abs,
+                        base_radius=pen_r,
+                        rng=p_rng,
+                        pen=pen,
+                        ink_strength=char_strength,
+                        scratch_dropout=(scratch_drop if s_idx == len(nst_cur) - 1 else 0.0),
+                        start_blob=(has_blob and s_idx == 0),
+                    )
                     if pi == 1 and (out_mp4 is not None or out_gif is not None):
                         recorded_strokes.append((st_abs, pen_r))
 
                 if ch in OPEN_PUNCT:
-                    gap = px * float(p_rng.uniform(0.04, 0.09))
+                    gap = px * float(p_rng.uniform(0.04, 0.09)) * lstate.gap_mult
                 elif ch in CLOSE_PUNCT:
-                    gap = px * float(p_rng.uniform(0.18, 0.26))
-                elif ch.isascii():
-                    gap = px * float(p_rng.uniform(0.05, 0.10))
+                    gap = px * float(p_rng.uniform(0.18, 0.26)) * lstate.gap_mult
+                elif ch != "\u0000" and ch.isascii():
+                    gap = px * float(p_rng.uniform(0.05, 0.10)) * lstate.gap_mult
                 else:
-                    gap = px * float(p_rng.uniform(preset.char_gap - 0.04, preset.char_gap + 0.05))
-                cx += gw + gap
+                    gap = px * float(p_rng.uniform(preset.char_gap - 0.04, preset.char_gap + 0.05)) * lstate.gap_mult
+                cx += gw_cur + gap
 
         final_rgb = fuse_ink_and_paper(paper, ink_alpha, pen, paper_style, p_rng, aging=aging)
         tag = f"{prefix}-{pi}" if len(pages_layout) > 1 else prefix
@@ -463,6 +527,7 @@ def render_onto_photo(
     pen_override: str | None = None,
     start_line: int = 1,
     seed: int = 2026,
+    dynamics: DynamicsConfig | None = None,
 ) -> tuple[Path, dict]:
     """
     自动识别用户实拍空白横线纸照片中的横线与行距，把真实神经手写体精确写到真实横线上并融纸！
@@ -474,6 +539,22 @@ def render_onto_photo(
     left_x: float = info["left_x"]
     right_x: float = info["right_x"]
 
+    dyn = dynamics or DynamicsConfig()
+    cloned_prof = load_cloned_profile(Path(preset.cloned_path)) if preset.cloned_path else None
+    source_vec = ensure_profile_vec_for_engine(cloned_prof, engine) if cloned_prof is not None else None
+    eff_dyn = DynamicsConfig(
+        neatness=dyn.neatness,
+        slant_deg=dyn.slant_deg + (cloned_prof.slant_deg if cloned_prof else 0.0),
+        aspect_scale=dyn.aspect_scale * (cloned_prof.aspect_scale if cloned_prof else 1.0),
+        spacing_scale=dyn.spacing_scale,
+        thickness_scale=dyn.thickness_scale * (cloned_prof.thickness_scale if cloned_prof else 1.0),
+        size_jitter=max(dyn.size_jitter, cloned_prof.size_jitter) if cloned_prof else dyn.size_jitter,
+        fatigue=dyn.fatigue,
+        human_flaws=dyn.human_flaws,
+    )
+    eff_temp = effective_sampling_temperature(preset.temperature, eff_dyn)
+    cache_tag = f"clone_{cloned_prof.name}" if cloned_prof else preset.writer
+
     pen: PenStyle = PEN_PRESETS[pen_override or preset.pen]
     rng = np.random.default_rng(seed)
 
@@ -482,18 +563,18 @@ def render_onto_photo(
     all_strokes = engine.generate_hanzi_strokes(
         all_hanzi,
         writer=preset.writer,
-        temperature=preset.temperature,
+        temperature=eff_temp,
         top_k=preset.top_k,
         seed=seed,
+        source_vec=source_vec,
+        writer_cache_tag=cache_tag,
     )
     g_unit = compute_global_unit(all_hanzi, all_strokes)
     stroke_iter = iter(all_strokes)
 
     body_px = pitch * 0.66 * preset.size_scale
-    pen_r = max(0.85, pen.radius_mm * (pitch / 8.0) * (body_px / (pitch * 0.66)) * 1.15)
-    # 转换为像素半径：假设 pitch ≈ 8mm
     px_per_mm = pitch / 8.0
-    pen_r = max(0.85, pen.radius_mm * px_per_mm)
+    pen_r = max(0.85, pen.radius_mm * px_per_mm * eff_dyn.thickness_scale)
 
     ink_alpha = np.zeros((H, W), dtype=np.float32)
     cur_line = max(0, start_line - 1)
@@ -504,9 +585,14 @@ def render_onto_photo(
             if is_hanzi(ch):
                 sts = next(stroke_iter, [])
                 nst, gw = normalize_char_uniform(sts, body_px, g_unit, ch, rng)
+                nst, gw = apply_character_biometrics(
+                    nst, gw, body_px, aspect_scale=eff_dyn.aspect_scale, slant_deg=eff_dyn.slant_deg, size_jitter=eff_dyn.size_jitter, rng=rng
+                )
             else:
                 nst, gw = make_non_hanzi_strokes(ch, body_px, rng)
             toks.append((ch, nst, gw))
+        if eff_dyn.human_flaws > 0.01:
+            toks = inject_line_mistakes(toks, body_px, eff_dyn.human_flaws, rng)
 
         idx = 0
         first_line = True

@@ -9,3 +9,6 @@ outputs/
 vendor/PenGPT-Chinese/
 .DS_Store
 Thumbs.db
+.agy-tmp-*
+*.part
+

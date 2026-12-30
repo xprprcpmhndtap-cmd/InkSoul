@@ -69,9 +69,24 @@ inksoul paste-photo \
   -o "out/pasted.jpg"
 ```
 
-### 4. 生成 10 大字迹横向对比图
+### 4. 个人字迹拍照克隆（生成“用户自己的字”）
+```bash
+# 方式 A：生成 12 字标准校准卡，用户手写拍照后自动透视矫正并克隆
+inksoul clone-sheet -o "out/calibration_sheet.jpg"
+inksoul clone --photo "my_written_sheet.jpg" --name "my_hand" --preview "out/clone_preview.jpg"
+
+# 方式 B：任意白底手写照片（传入照片中按阅读序写的 4~12 个汉字）
+inksoul clone --photo "free_sample.jpg" --chars "春风拂面静心致远" --name "my_hand" --preview "out/clone_preview.jpg"
+
+# 查看已克隆字迹并用自己的字迹（叠加书写状态疲劳曲线与自然涂改瑕疵）写任意新文章
+inksoul hands
+inksoul write --file "note.txt" --style "my_hand" --neatness 0.72 --fatigue 0.45 --human-flaws 0.45 -o "out"
+```
+
+### 5. 生成 10 大字迹横向对比图 & AI 溯源盲水印检验
 ```bash
 inksoul gallery -o "out/gallery.jpg"
+inksoul verify "out/inksoul_desk.jpg"
 ```
 
 ## 视觉质检与合规红线

@@ -85,8 +85,10 @@ def draw_physical_stroke(
     rng: np.random.Generator,
     pen: PenStyle,
     ink_strength: float = 0.96,
+    scratch_dropout: float = 0.0,
+    start_blob: bool = False,
 ) -> None:
-    """在 float32 墨迹强度画布上绘制单条具备物理笔锋的笔画。"""
+    """在 float32 墨迹强度画布上绘制单条具备物理笔锋（及可选起笔蓄墨/刮纸飞白）的笔画。"""
     if len(pts_px) == 0:
         return
     if len(pts_px) == 1:
@@ -94,8 +96,8 @@ def draw_physical_stroke(
             canvas,
             float(pts_px[0, 0]),
             float(pts_px[0, 1]),
-            max(0.8, base_radius * 1.08),
-            ink_strength,
+            max(0.8, base_radius * (1.24 if start_blob else 1.08)),
+            min(1.0, ink_strength * (1.06 if start_blob else 1.0)),
             pen.pencil_grain,
             rng,
         )
@@ -134,9 +136,16 @@ def draw_physical_stroke(
         ink_strength
         * (0.90 + 0.10 * np.exp(-((u / 0.12) ** 2)) + 0.10 * np.clip(curv * 2.2, 0.0, 1.0))
         * (1.0 - 0.26 * (tail_t ** 1.8)),
-        0.32,
+        0.25,
         1.0,
     )
+    if scratch_dropout > 0.01 and total > base_radius * 8.0:
+        u_mid = float(rng.uniform(0.36, 0.72))
+        dip = 1.0 - scratch_dropout * np.exp(-(((u - u_mid) / 0.085) ** 2))
+        alphas = np.clip(alphas * dip, 0.18, 1.0)
+    if start_blob:
+        radii[0] = min(base_radius * 1.48, radii[0] * 1.16)
+        alphas[0] = min(1.0, alphas[0] * 1.08)
 
     for i in range(n):
         _stamp_soft_disc(

@@ -49,6 +49,7 @@ class WriterPreset:
     pen: str = "gel_038"
     char_gap: float = 0.24
     size_scale: float = 1.0
+    cloned_path: str = ""
 
 
 PEN_PRESETS: dict[str, PenStyle] = {
@@ -291,6 +292,24 @@ def resolve_writer_preset(name: str) -> WriterPreset:
             desc=f"PenGPT-Chinese 原始真人写手 {low}",
             writer=low,
         )
+    from .clone import load_cloned_profile, resolve_hand_path
+
+    hp = resolve_hand_path(key)
+    if hp is not None:
+        prof = load_cloned_profile(hp)
+        return WriterPreset(
+            key=prof.name,
+            title=f"个人字迹({prof.name})",
+            aliases=(prof.name,),
+            desc=f"从照片克隆的专属个人字迹 (基底 {prof.nearest_writer}, 胖瘦 {prof.aspect_scale:.2f}x, 倾角 {prof.slant_deg:+.1f}°)",
+            writer=prof.nearest_writer,
+            temperature=prof.temperature,
+            top_k=7,
+            pen="gel_038",
+            char_gap=0.24,
+            size_scale=1.0,
+            cloned_path=str(hp),
+        )
     raise ValueError(
-        f"未知字迹预设 {name!r}。可选 S1~S10（如 S1、S2、S9、S10 或中文名），或任意原始写手 ID（如 c1229）。"
+        f"未知字迹预设 {name!r}。可选 S1~S10、已克隆的个人字迹名（`inksoul hands` 查看）或原始写手 ID（如 c1229）。"
     )

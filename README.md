@@ -9,7 +9,8 @@
 | 维度 | 传统 TTF 字体方案 | **InkSoul (墨魂) 神经网络笔画引擎** |
 | :--- | :--- | :--- |
 | **同字差异** | 相同字完全像素复制，一眼假 | **中英双核神经网络逐笔生成真实笔顺坐标（中文 5.2M + 英文 hand.npz），同字/同词笔笔不同** |
-| **字迹颜值** | 印刷体/呆板书法感 | **中文 973 人海选 10 大精选字迹（S1–S10）+ 英文 1,193 位真人连笔/斜体自动配对** |
+| **字迹颜值与个人克隆** | 印刷体 / 只能用别人的字 | **内置 10 大海选高颜值字迹（S1–S10）+ 拍一张照片即可克隆专属个人字迹（`inksoul clone`）** |
+| **书写状态与真实瑕疵** | 整页匀速机械、干净到失真 | **状态疲劳曲线（标题认真→页尾放松微草）+ 真实人类瑕疵层（写错半字划掉重写、下墨浓淡波动、偶发飞白）** |
 | **物理笔锋** | 固定等宽轮廓，缺少顿挫提锋 | **Catmull-Rom 细分 + 曲率笔压模型**（0.38mm 中性笔 / 0.50mm 签字笔 / F 尖蓝黑钢笔 / 2B 铅笔） |
 | **纸张与实拍** | 纯白背景 + 塑料感直线 | **4 种真实物理纸张**（道林横线/手账方格/素白信纸/复古信笺）+ 纸浆折痕 + 淡背面透墨 + **原木书桌本子卷曲实拍** + **扫描复印件** + **实拍空本子自动识线贴字** |
 | **视频特效** | 不支持 | **原生记录全部真实笔顺坐标，一键导出 1080p MP4 / 流畅 GIF 逐笔书写动画** |
@@ -105,6 +106,11 @@ inksoul write --file poem.txt --style S3 --en-writer 8auhv --paper vintage --poe
 
 # 实拍空白横线本自动识线贴字
 inksoul paste-photo --photo my_empty_notebook.jpg --text "把这段话写到我自己的本子上！" --style S2 -o outputs/pasted.jpg
+
+# 【杀手锏】克隆你自己的个人字迹（导出 12 字采样卡 -> 手写拍照 -> 克隆为 my_hand 并用来写任意新文章！）
+inksoul clone-sheet -o my_sheet.jpg
+inksoul clone --photo my_sheet_photo.jpg --name my_hand --preview outputs/clone_check.jpg
+inksoul write --file my_note.txt --style my_hand --fatigue 0.45 --human-flaws 0.5 -o outputs/
 
 # 检验任意图片的 InkSoul AI 生成元数据与抗压缩隐式频域盲水印
 inksoul verify outputs/inksoul_desk.jpg
